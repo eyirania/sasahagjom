@@ -5,8 +5,8 @@ import { getServerUser } from '../lib/auth'
 import { getMyGrades, getMyPredictions, saveMyScore, saveMyResult } from '../server/scores.functions'
 import { maximumScore, formatPoints, averageGpa, gradeScale, gradeForScore } from '../lib/grading'
 import type { Assessment } from '../lib/grading'
-import { analyzeSubject, emptyItemModels, finalRequirement, isExamItem, targetRequirement, gpaFor } from '../lib/predict'
-import type { FinalResult } from '../lib/predict'
+import { analyzeSubject, emptyItemModels, finalRequirement, isExamItem, targetRequirement, gpaFor, planSubject } from '../lib/predict'
+import type { FinalResult, SubjectPlan } from '../lib/predict'
 import { simulateGpa } from '../lib/montecarlo'
 
 export const Route = createFileRoute('/grades')({
@@ -148,6 +148,20 @@ function GradesPage() {
     gpa: !v.analysis ? null : targetGpaOf(v.subject.id) ?? gpaFor(v.analysis.expectedScore),
   })))
   const autoGoal = targetCount > 0 && goalManual === null
+  // ---- 목표 달성 우선순위 (과목 간): 한 점당 평점 이득이 큰 과목부터
+  const priorities = views.flatMap((v) => {
+    const cut = cutOf(v.subject.id)
+    if (!v.analysis || cut === '' || v.subject.credits <= 0) return []
+    const plan = planSubject(v.items, v.analysis, Number(cut))
+    if (!plan) return []
+    const label = gradeScale.find((entry) => entry.minimum === Number(cut))?.grade ?? ''
+    const gain = Math.max(0, (targetGpaOf(v.subject.id) ?? 0) - (gpaFor(v.analysis.expectedScore) ?? 0)) * v.subject.credits
+    const score = plan.status === 'needs' ? gain / Math.max(plan.shortfall, 0.1) : -1
+    return [{ v, plan, label, gain, score }]
+  }).sort((a, b) => {
+    const order = (p: SubjectPlan['status']) => p === 'needs' ? 0 : p === 'impossible' ? 1 : 2
+    return order(a.plan.status) - order(b.plan.status) || b.score - a.score
+  })
   const goalValue = autoGoal ? derivedGoal.gpa ?? NaN : Number(goalManual ?? '4.0')
   function goalStatus() {
     if (!Number.isFinite(goalValue) || goalValue <= 0) return { kind: 'info' as const, text: '유효한 목표 평점을 입력해 주세요.' }
@@ -342,6 +356,33 @@ function GradesPage() {
         </div>
       </section>
 
+      {priorities.length > 0 && (
+        <section aria-label="목표 달성 우선순위">
+          <div className="flex items-baseline justify-between mb-3">
+            <h2 className="text-2xl font-normal tracking-tight">목표 달성 우선순위</h2>
+            <span className="text-xs text-gray-400">같은 노력으로 평점이 많이 오르는 과목 순</span>
+          </div>
+          <ol className="card divide-y divide-black/10">
+            {priorities.map(({ v, plan, label }, i) => (
+              <li key={v.subject.id} className="px-5 py-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+                <span className="circle w-6 h-6 shrink-0 flex items-center justify-center bg-black text-white text-xs">{plan.status === 'needs' ? i + 1 : '·'}</span>
+                <span className="font-medium">{v.subject.name}</span>
+                <span className="text-gray-500">목표 {label}</span>
+                <span className="ml-auto text-gray-800 tabular-nums">
+                  {plan.status === 'achieved' && <span className="text-emerald-700">이미 달성</span>}
+                  {plan.status === 'on-track' && <span className="text-emerald-700">현재 추세로 달성 (여유 {formatPoints(plan.margin)}점)</span>}
+                  {plan.status === 'impossible' && <span className="text-red-600">남은 배점으로는 어려움</span>}
+                  {plan.status === 'needs' && <>
+                    추세보다 <b>{formatPoints(plan.shortfall)}점</b> 더
+                    <span className="text-gray-500"> · 지필 {formatPoints(plan.exam.target)}/{formatPoints(plan.exam.max)} · 수행 {formatPoints(plan.perf.target)}/{formatPoints(plan.perf.max)}</span>
+                  </>}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
       {/* ============ 요약 통계 ============ */}
       <section className="grid grid-cols-2 md:grid-cols-5 gap-3" aria-label="요약 통계">
         <Stat plane="plane-yellow" label="입력 완료 과목" value={String(complete.length)} sub={`/ ${graded.length} 과목`} />
@@ -458,6 +499,7 @@ function GradesPage() {
         const targetCut = targets[subject.id] ?? ''
         const requirement = analysis && targetCut !== '' ? targetRequirement(analysis, Number(targetCut)) : null
         const finalReq = analysis && targetCut !== '' ? finalRequirement(viewItems, analysis, Number(targetCut)) : null
+        const plan = analysis && targetCut !== '' ? planSubject(viewItems, analysis, Number(targetCut)) : null
         const knownItems = subject.items.filter((item) => item.points !== null)
         const recorded = knownItems.filter((item) => item.myScore !== null).length
         const confirmedGrade = analysis ? gradeForScore(analysis.confirmedScore) : null
@@ -615,6 +657,7 @@ function GradesPage() {
                   <div className="text-sm">
                     {finalReq && <FinalMessage result={finalReq} />}
                   </div>
+                  {plan && <PlanPanel plan={plan} />}
                 </div>
               )}
               {subject.items.some((item) => item.points === null) && (
@@ -819,6 +862,47 @@ function ResultInput({
       </select>
       <span className="text-xs text-gray-500" role="status">{saving ? '저장 중' : ''}</span>
       {error && <span role="alert" className="text-red-500">{error}</span>}
+    </div>
+  )
+}
+
+function PlanPanel({ plan }: { plan: SubjectPlan }) {
+  if (plan.status === 'achieved' || plan.status === 'impossible' || plan.items.length === 0) return null
+  const groups = [
+    { label: '지필', g: plan.exam },
+    { label: '수행', g: plan.perf },
+  ].filter((x) => x.g.max > 0)
+  return (
+    <div className="rounded-xl bg-[#f3f0e6] px-4 py-3 text-sm space-y-3">
+      <p className="font-medium">
+        {plan.status === 'on-track'
+          ? `현재 추세를 유지하면 목표 달성 (여유 ${formatPoints(plan.margin)}점)`
+          : `남은 항목에서 반영 ${formatPoints(plan.needPoints)}점이 필요해요 (추세 ${formatPoints(plan.trendPoints)}점 → ${formatPoints(plan.shortfall)}점 더)`}
+      </p>
+      <div className="grid grid-cols-2 gap-3">
+        {groups.map(({ label, g }) => (
+          <div key={label}>
+            <p className="sw-label">{label} 남은 배점 {formatPoints(g.max)}점</p>
+            <p className="tabular-nums">필요 <b>{formatPoints(g.target)}</b>점 <span className="text-gray-500">(추세 {formatPoints(g.trend)}점)</span></p>
+          </div>
+        ))}
+      </div>
+      <table className="w-full text-sm">
+        <thead><tr className="text-left text-gray-500"><th className="py-1 w-8">순위</th><th>항목</th><th className="text-right">필요 점수</th><th className="text-right">추세</th></tr></thead>
+        <tbody>
+          {plan.items.map((item) => (
+            <tr key={item.name + item.rank} className="border-t border-black/10">
+              <td className="py-1.5 tabular-nums">{item.rank}</td>
+              <td>{item.name || '(이름 없음)'} <span className="text-xs text-gray-500">{item.kind === 'exam' ? '지필' : '수행'}</span></td>
+              <td className="text-right tabular-nums font-medium">
+                {plan.status === 'on-track' ? '—' : <>{Math.ceil(item.targetRaw - 1e-9)}<span className="text-gray-500 font-normal"> / {formatPoints(item.points)}</span></>}
+              </td>
+              <td className="text-right tabular-nums text-gray-500">{item.trendUnknown ? '미정' : `${formatPoints(Math.round(item.trendRaw * 10) / 10)}`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="text-xs text-gray-500">순위는 더 올릴 수 있는 반영 점수가 큰 항목 순이에요. 필요 점수는 모든 항목을 같은 비율로 끌어올린 값이에요.</p>
     </div>
   )
 }
