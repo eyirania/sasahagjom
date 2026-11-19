@@ -2,7 +2,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useMemo, useRef, useState } from 'react'
 import { useServerFn } from '@tanstack/react-start'
 import { getServerUser } from '../lib/auth'
-import { getMyGrades, getMyPredictions, saveMyScore, saveMyResult } from '../server/scores.functions'
+import { getMyGrades, getMyPredictions, saveMyScore, saveMyResult, saveMyTarget } from '../server/scores.functions'
 import { maximumScore, formatPoints, averageGpa, gradeScale, gradeForScore } from '../lib/grading'
 import type { Assessment } from '../lib/grading'
 import { analyzeSubject, emptyItemModels, finalRequirement, isExamItem, targetRequirement, gpaFor, planSubject } from '../lib/predict'
@@ -52,11 +52,14 @@ function GradesPage() {
   const [data, setData] = useState(grades)
   const save = useServerFn(saveMyScore)
   const saveResult = useServerFn(saveMyResult)
+  const saveTarget = useServerFn(saveMyTarget)
   const fetchPredictions = useServerFn(getMyPredictions)
 
   const [whatIf, setWhatIf] = useState(false)
   const [hypo, setHypo] = useState<Record<number, string>>({})
-  const [targets, setTargets] = useState<Record<number, string>>({})
+  const [targets, setTargets] = useState<Record<number, string>>(
+    () => Object.fromEntries(grades.filter((g: any) => g.myTarget).map((g: any) => [g.id, g.myTarget as string])),
+  )
   const [expanded, setExpanded] = useState<Record<number, boolean>>({})
   const [goalManual, setGoalManual] = useState<string | null>(null)
   const [sort, setSort] = useState<SortKey>('default')
@@ -644,7 +647,11 @@ function GradesPage() {
                       <select
                         className="px-2 py-1"
                         value={targetCut}
-                        onChange={(e) => setTargets((current) => ({ ...current, [subject.id]: e.target.value }))}
+                        onChange={(e) => {
+                          const value = e.target.value
+                          setTargets((current) => ({ ...current, [subject.id]: value }))
+                          void saveTarget({ data: { subjectId: subject.id, minScore: value === '' ? null : value } })
+                        }}
                       >
                         <option value="">선택 안 함</option>
                         {gradeScale.filter((entry) => entry.grade !== 'F').map((entry) => (

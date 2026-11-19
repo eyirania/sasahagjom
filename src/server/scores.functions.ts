@@ -2,7 +2,7 @@ import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { eq, and, asc } from 'drizzle-orm'
 import { db } from '../../db/index.js'
-import { students, studentScores, studentSubjectResults, assessmentItems, subjects } from '../../db/schema.js'
+import { students, studentScores, studentSubjectResults, studentSubjectTargets, assessmentItems, subjects } from '../../db/schema.js'
 import { requireAuthMiddleware, requireAdminMiddleware } from '../middleware/identity'
 import { maximumScore, weightedMaximum, weightedScore, predictGrade, gradeForScore, averageGpa } from '../lib/grading'
 import { analyzeSubject, isExamItem } from '../lib/predict'
@@ -61,11 +61,15 @@ export const getMyGrades = createServerFn({ method: 'GET' })
     const myResults = await db.select().from(studentSubjectResults)
       .where(eq(studentSubjectResults.studentId, student.id))
     const resultBySubject = new Map(myResults.map((result) => [result.subjectId, result.result]))
+    const myTargets = await db.select().from(studentSubjectTargets)
+      .where(eq(studentSubjectTargets.studentId, student.id))
+    const targetBySubject = new Map(myTargets.map((t) => [t.subjectId, t.minScore]))
     const predictions = await predictionsFor(student.id)
 
     return allSubjects.map((subject) => ({
       ...subject,
       myResult: resultBySubject.get(subject.id) ?? null,
+      myTarget: targetBySubject.get(subject.id) ?? null,
       items: allItems
         .filter((item) => item.subjectId === subject.id)
         .map((item) => ({
@@ -117,6 +121,29 @@ export const saveMyScore = createServerFn({ method: 'POST' })
       })
       .returning()
     return created
+  })
+
+export const saveMyTarget = createServerFn({ method: 'POST' })
+  .middleware([requireAuthMiddleware])
+  .inputValidator(z.object({ subjectId: z.number().int(), minScore: z.string().regex(/^\d{1,3}(\.\d)?$/).nullable() }))
+  .handler(async ({ context, data }) => {
+    const student = await getOrCreateStudent(context.user as any)
+    if (data.minScore === null) {
+      await db.delete(studentSubjectTargets).where(and(
+        eq(studentSubjectTargets.studentId, student.id),
+        eq(studentSubjectTargets.subjectId, data.subjectId),
+      ))
+      return null
+    }
+    await db.insert(studentSubjectTargets).values({
+      studentId: student.id,
+      subjectId: data.subjectId,
+      minScore: data.minScore,
+    }).onConflictDoUpdate({
+      target: [studentSubjectTargets.studentId, studentSubjectTargets.subjectId],
+      set: { minScore: data.minScore, updatedAt: new Date() },
+    })
+    return data.minScore
   })
 
 export const saveMyResult = createServerFn({ method: 'POST' })

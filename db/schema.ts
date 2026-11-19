@@ -76,6 +76,23 @@ export const studentSubjectResults = pgTable(
   (table) => [unique().on(table.studentId, table.subjectId)],
 )
 
+// 과목별 목표 등급(최소 원점수 기준). 계정에 귀속되어 기기가 바뀌어도 유지된다.
+export const studentSubjectTargets = pgTable(
+  'student_subject_targets',
+  {
+    id: serial().primaryKey(),
+    studentId: integer('student_id')
+      .notNull()
+      .references(() => students.id, { onDelete: 'cascade' }),
+    subjectId: integer('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'cascade' }),
+    minScore: text('min_score').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow(),
+  },
+  (table) => [unique().on(table.studentId, table.subjectId)],
+)
+
 // 로그인 세션. id는 쿠키에 담긴 토큰의 SHA-256 해시이며 토큰 원문은 저장하지 않는다.
 export const sessions = pgTable('sessions', {
   id: text().primaryKey(),
