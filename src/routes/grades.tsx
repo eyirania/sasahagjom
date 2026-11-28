@@ -152,6 +152,34 @@ function GradesPage() {
   })))
   const autoGoal = targetCount > 0 && goalManual === null
   // ---- 목표 달성 우선순위 (과목 간): 한 점당 평점 이득이 큰 과목부터
+  // ---- 남은 점수 모아보기: 아직 안 나온 지필/수행 항목을 과목 가로질러 한곳에
+  type PendingRow = { id: string; subject: string; name: string; kind: 'exam' | 'perf'; points: number; trend: number | null; need: number | null }
+  const pendingRows: PendingRow[] = views.flatMap((v) => {
+    if (!v.analysis) return []
+    const cut = cutOf(v.subject.id)
+    const plan = cut !== '' ? planSubject(v.items, v.analysis, Number(cut)) : null
+    const planned = new Map((plan?.items ?? []).map((p) => [p.name + '|' + p.points, p]))
+    const models = emptyItemModels(v.items, v.analysis)
+    const rows: PendingRow[] = models.map((m) => {
+      const p = planned.get(m.name + '|' + m.points)
+      return {
+        id: v.subject.id + '|' + m.name + '|' + m.points, subject: v.subject.name, name: m.name, kind: m.kind, points: m.points,
+        trend: m.base * m.points,
+        need: plan && p && plan.status === 'needs' ? Math.ceil(p.targetRaw - 1e-9) : null,
+      }
+    })
+    const known = new Set(models.map((m) => m.name + '|' + m.points))
+    for (const item of v.items) {
+      const pts = maximumScore(item as any)
+      if (pts === null || item.score !== null && item.score !== undefined || known.has(item.name + '|' + pts)) continue
+      const p = planned.get(item.name + '|' + pts)
+      rows.push({
+        id: v.subject.id + '|' + item.name + '|' + pts, subject: v.subject.name, name: item.name, kind: isExamItem(item as any) ? 'exam' : 'perf', points: pts,
+        trend: null, need: plan && p && plan.status === 'needs' ? Math.ceil(p.targetRaw - 1e-9) : null,
+      })
+    }
+    return rows
+  })
   const priorities = views.flatMap((v) => {
     const cut = cutOf(v.subject.id)
     if (!v.analysis || cut === '' || v.subject.credits <= 0) return []
@@ -358,6 +386,42 @@ function GradesPage() {
           </div>
         </div>
       </section>
+
+      {pendingRows.length > 0 && (
+        <section aria-label="남은 점수 모아보기">
+          <div className="flex items-baseline justify-between mb-3">
+            <h2 className="text-2xl font-normal tracking-tight">남은 점수 모아보기</h2>
+            <span className="text-xs text-gray-400">목표 등급을 고른 과목은 필요 점수도 표시</span>
+          </div>
+          <div className="grid md:grid-cols-2 gap-3">
+            {([['exam', '기말 / 지필'], ['perf', '수행']] as const).map(([kind, title]) => {
+              const rows = pendingRows.filter((r) => r.kind === kind)
+              return (
+                <div key={kind} className="card px-5 py-4">
+                  <p className="sw-label mb-2">{title} {rows.length}개</p>
+                  {rows.length === 0 ? <p className="text-sm text-gray-500">남은 항목이 없어요.</p> : (
+                    <table className="w-full text-sm">
+                      <thead><tr className="text-left text-gray-500"><th className="py-1">과목</th><th>항목</th><th className="text-right">필요</th><th className="text-right">추세</th></tr></thead>
+                      <tbody>
+                        {rows.map((r) => (
+                          <tr key={r.id} className="border-t border-black/10">
+                            <td className="py-1.5 pr-2">{r.subject}</td>
+                            <td className="pr-2">{r.name || '(이름 없음)'}</td>
+                            <td className="text-right tabular-nums font-medium">
+                              {r.need !== null ? <>{r.need}<span className="text-gray-500 font-normal"> / {formatPoints(r.points)}</span></> : <span className="text-gray-400">—</span>}
+                            </td>
+                            <td className="text-right tabular-nums text-gray-500">{r.trend === null ? '미정' : `${formatPoints(Math.round(r.trend * 10) / 10)} / ${formatPoints(r.points)}`}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {priorities.length > 0 && (
         <section aria-label="목표 달성 우선순위">
